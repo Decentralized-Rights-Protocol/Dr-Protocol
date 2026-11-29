@@ -4,7 +4,6 @@ package pqc
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
 )
@@ -12,6 +11,8 @@ import (
 const (
 	// Algorithm is the standardized post-quantum signature algorithm used here.
 	Algorithm = "ML-DSA-44"
+	// PublicKeySize is the binary encoding size of an ML-DSA-44 public key.
+	PublicKeySize = mldsa44.PublicKeySize
 	// Context domain-separates DRP proof signatures from signatures used elsewhere.
 	Context = "DRP-POAT-PROOF-v1"
 )

@@ -13,7 +13,7 @@ func TestTwoNodeProofReplication(t *testing.T) {
 	nodeB := New(store.New())
 
 	proofReq := NewRequest("r1", "alice", "activity", "performed X", nil)
-	proofReq.Evidence = []protocol.Evidence{{Version: protocol.Version, ID: "e1", SourceID: "phone", Type: "attestation", ContentHash: "abc"}}
+	proofReq.Evidence = []protocol.Evidence{{Version: protocol.Version, ID: "e1", SourceID: "phone", Type: "attestation", ContentHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
 
 	body, err := jsonBody(proofReq)
 	if err != nil {

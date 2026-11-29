@@ -10,16 +10,17 @@ import (
 	"strings"
 
 	drpcrypto "github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/crypto"
+	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/pqc"
 	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/protocol"
 )
 
 const replicationPath = "/drp/v1/replication/proofs"
 
 type proofEnvelope struct {
-	Version  string         `json:"version"`
-	SenderID string         `json:"senderId"`
-	Proof    protocol.Proof `json:"proof"`
-	Signature string        `json:"signature"`
+	Version   string         `json:"version"`
+	SenderID  string         `json:"senderId"`
+	Proof     protocol.Proof `json:"proof"`
+	Signature string         `json:"signature"`
 }
 
 func envelopePayload(e proofEnvelope) ([]byte, error) {
@@ -33,7 +34,11 @@ func (s *Server) SignProofForReplication(p protocol.Proof) (proofEnvelope, error
 	if err != nil {
 		return proofEnvelope{}, err
 	}
-	e.Signature = s.Signer.Sign(payload)
+	signature, err := s.Signer.SignProof(payload)
+	if err != nil {
+		return proofEnvelope{}, err
+	}
+	e.Signature = signature
 	return e, nil
 }
 
@@ -84,7 +89,7 @@ func (s *Server) replicationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload, err := envelopePayload(e)
-	if err != nil || !verifyPublicKeySignature(e.SenderID, payload, e.Signature) {
+	if err != nil || !verifyEnvelopeSignature(e.SenderID, payload, e.Signature) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid replication signature"})
 		return
 	}
@@ -104,12 +109,27 @@ func (s *Server) replicationHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"status": "replicated", "id": e.Proof.ID})
 }
 
-func verifyPublicKeySignature(publicKey string, payload []byte, signature string) bool {
+// verifyEnvelopeSignature verifies a replication envelope signature using the
+// sender's raw public key. The key encoding determines the algorithm: 32 bytes
+// is a legacy Ed25519 key and 1312 bytes is an ML-DSA-44 key.
+func verifyEnvelopeSignature(publicKey string, payload []byte, signature string) bool {
 	pub, err := base64.RawURLEncoding.DecodeString(publicKey)
-	if err != nil || len(pub) != ed25519.PublicKeySize {
+	if err != nil {
 		return false
 	}
-	return drpcrypto.Verify(ed25519.PublicKey(pub), payload, signature)
+	sig, err := base64.RawURLEncoding.DecodeString(signature)
+	if err != nil {
+		return false
+	}
+	switch len(pub) {
+	case ed25519.PublicKeySize:
+		return ed25519.Verify(ed25519.PublicKey(pub), payload, sig)
+	case pqc.PublicKeySize:
+		valid, verifyErr := pqc.Verify(pub, payload, sig)
+		return verifyErr == nil && valid
+	default:
+		return false
+	}
 }
 
 func (s *Server) isKnownPeer(id string) bool {

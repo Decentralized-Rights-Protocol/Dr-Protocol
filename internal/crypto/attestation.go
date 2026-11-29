@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 
-	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/protocol"
 	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/pqc"
+	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/protocol"
 )
 
 const (
