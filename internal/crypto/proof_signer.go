@@ -16,14 +16,15 @@ type ProofSigner interface {
 	Algorithm() string
 	SignerID() string
 	PublicKeyEncoded() string
+	PublicKeyString() string
 	KeyID() string
 	SignProof(payload []byte) (string, error)
 	VerifyProof(payload []byte, signature string) bool
 }
 
 type MLDSAProofSigner struct {
-	id string
-	publicKey []byte
+	id         string
+	publicKey  []byte
 	privateKey []byte
 }
 
@@ -46,17 +47,27 @@ func NewMLDSAProofSigner(id string, publicKey, privateKey []byte) (*MLDSAProofSi
 }
 
 func (s *MLDSAProofSigner) Algorithm() string { return SignatureAlgorithmMLDSA44 }
-func (s *MLDSAProofSigner) SignerID() string { return s.id }
-func (s *MLDSAProofSigner) PublicKeyEncoded() string { return base64.RawURLEncoding.EncodeToString(s.publicKey) }
-func (s *MLDSAProofSigner) KeyID() string { sum := sha256.Sum256(s.publicKey); return hex.EncodeToString(sum[:]) }
+func (s *MLDSAProofSigner) SignerID() string  { return s.id }
+func (s *MLDSAProofSigner) PublicKeyEncoded() string {
+	return base64.RawURLEncoding.EncodeToString(s.publicKey)
+}
+func (s *MLDSAProofSigner) PublicKeyString() string { return s.PublicKeyEncoded() }
+func (s *MLDSAProofSigner) KeyID() string {
+	sum := sha256.Sum256(s.publicKey)
+	return hex.EncodeToString(sum[:])
+}
 func (s *MLDSAProofSigner) SignProof(payload []byte) (string, error) {
 	sig, err := pqc.Sign(s.privateKey, payload)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	return base64.RawURLEncoding.EncodeToString(sig), nil
 }
 func (s *MLDSAProofSigner) VerifyProof(payload []byte, signature string) bool {
 	sig, err := base64.RawURLEncoding.DecodeString(signature)
-	if err != nil { return false }
+	if err != nil {
+		return false
+	}
 	valid, err := pqc.Verify(s.publicKey, payload, sig)
 	return err == nil && valid
 }

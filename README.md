@@ -23,6 +23,24 @@ The MVP is intentionally transport-agnostic at the protocol layer and uses HTTP 
 - `cmd/drp` — developer CLI
 - `docs/protocol-spec.md` — normative protocol specification
 
+## Status lifecycle (PoST)
+
+Proofs may carry an `expiresAt` timestamp and a `renewedFrom` link. Revocations
+are signed objects issued by registered verifiers and are verified
+cryptographically before they take effect. Status resolution is historical:
+`EffectiveStatus` evaluates a proof as of any point in time, so a revocation
+or expiration never rewrites what was true earlier. Verifiers query this with
+`GET /drp/v1/proofs/<id>/verify?asOf=RFC3339`.
+
+## Blockchain interoperability
+
+`internal/chaindrp` is the adapter for Dr-Blockchain's sovereign Cosmos L1.
+It is read-only and disabled by default: the protocol runs independently of
+the chain, and anchoring evidence commitments is additive. See
+[docs/integration-contract.md](docs/integration-contract.md) for the versioned
+integration contract, including the chain's current limitation that Msg
+mutation handlers are disabled pending authorization rules.
+
 ## Run
 
 ```bash
@@ -34,6 +52,15 @@ Then:
 
 ```bash
 curl http://localhost:8080/health
+```
+
+CLI examples:
+
+```bash
+drp verify --file request.json
+drp proof verify <proofId> --as-of 2026-01-01T00:00:00Z
+drp revoke --file revocation.json
+drp revocations <targetId>
 ```
 
 The protocol is experimental (v0.1) and not production-secure until audited.
