@@ -1,9 +1,25 @@
 package store
 
 import (
-	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/protocol"
 	"sync"
+
+	"github.com/Decentralized-Rights-Protocol/Dr-Protocol/internal/protocol"
 )
+
+// VerificationStore is the persistence contract of the verification layer.
+// The in-memory Store serves tests and development; DurableStore survives
+// restarts. Implementations must be safe for concurrent use.
+type VerificationStore interface {
+	PutRequest(r protocol.VerificationRequest)
+	GetRequest(id string) (protocol.VerificationRequest, bool)
+	PutProof(p protocol.Proof)
+	GetProof(id string) (protocol.Proof, bool)
+	PutAttestation(a protocol.Attestation)
+	GetAttestation(id string) (protocol.Attestation, bool)
+	GetAttestations(claimID string) []protocol.Attestation
+	PutRevocation(r protocol.Revocation)
+	GetRevocation(targetID string) (protocol.Revocation, bool)
+}
 
 type Store struct {
 	mu           sync.RWMutex
@@ -38,6 +54,12 @@ func (s *Store) PutAttestation(a protocol.Attestation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.attestations[a.ID] = a
+}
+func (s *Store) GetAttestation(id string) (protocol.Attestation, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	a, ok := s.attestations[id]
+	return a, ok
 }
 func (s *Store) GetAttestations(claimID string) []protocol.Attestation {
 	s.mu.RLock()

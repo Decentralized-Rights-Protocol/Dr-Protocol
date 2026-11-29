@@ -23,6 +23,13 @@ The MVP is intentionally transport-agnostic at the protocol layer and uses HTTP 
 - `cmd/drp` — developer CLI
 - `docs/protocol-spec.md` — normative protocol specification
 
+## Verification trust hardening
+
+- **Replay protection:** verification-request and attestation IDs are immutable (identical resubmissions are idempotent; conflicting content returns 409), and attestations carry a freshness window (`AttestationMaxAge`, default 7 days) with future-skew rejection.
+- **Durable verification state:** start the node with `--state-db ./data/drp-state` to persist requests, proofs, attestations, and revocations across restarts.
+- **Renewal:** `POST /drp/v1/proofs/<id>/renew` re-verifies the stored request against current attestations; revoked proofs are never renewable, and expired proofs renew only after successful re-verification.
+- **Key rotation:** trust bundles hot-reload via `trust.Watcher` and `drp-proof-verify --watch`; see [docs/key-rotation.md](docs/key-rotation.md).
+
 ## Status lifecycle (PoST)
 
 Proofs may carry an `expiresAt` timestamp and a `renewedFrom` link. Revocations

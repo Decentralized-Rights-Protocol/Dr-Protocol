@@ -51,10 +51,24 @@ func configuredSigner() (drpcrypto.ProofSigner, error) {
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP gateway address")
 	chainPath := flag.String("chain-db", "./data/drp-chain", "LevelDB directory for committed blocks")
+	statePath := flag.String("state-db", "", "LevelDB directory for durable verification state (requests, proofs, attestations, revocations); empty uses in-memory storage")
 	validatorPath := flag.String("validators", "", "JSON file mapping validator IDs to base64 Ed25519 public keys")
 	flag.Parse()
 
-	node := network.New(store.New())
+	var verificationStore store.VerificationStore = store.New()
+	if *statePath != "" {
+		durable, err := store.OpenDurable(*statePath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer durable.Close()
+		verificationStore = durable
+		log.Printf("durable verification state at %s", *statePath)
+	} else {
+		log.Printf("WARNING: in-memory verification state; restarts lose requests, proofs, attestations, and revocations")
+	}
+
+	node := network.New(verificationStore)
 
 	chain, err := store.OpenChain(*chainPath)
 	if err != nil {

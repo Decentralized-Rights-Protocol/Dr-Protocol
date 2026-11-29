@@ -37,7 +37,7 @@ func TestPostQuantumAttestationAcceptedForRegisteredVerifier(t *testing.T) {
 		SignatureAlgorithm: drpcrypto.SignatureAlgorithmMLDSA44,
 		ClaimID:            "claim-1",
 		Decision:           protocol.StatusVerified,
-		CreatedAt:          time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		CreatedAt:          time.Now().UTC(),
 	}
 	payload, err := json.Marshal(a)
 	if err != nil {
@@ -81,7 +81,7 @@ func TestPostQuantumAttestationAlgorithmMustMatchRegistry(t *testing.T) {
 		Version: "0.1", ID: "attestation-mismatch", VerifierID: "verifier-pqc-2",
 		SignatureAlgorithm: drpcrypto.SignatureAlgorithmEd25519, ClaimID: "claim-2",
 		Decision:  protocol.StatusVerified,
-		CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		CreatedAt: time.Now().UTC(),
 	}
 	payload, err := json.Marshal(a)
 	if err != nil {
@@ -119,7 +119,7 @@ func TestPostQuantumAttestationRejectsMalleableSignatureWithoutStorage(t *testin
 		Version: "0.1", ID: "attestation-appended-byte", VerifierID: "verifier-pqc-malformed",
 		SignatureAlgorithm: drpcrypto.SignatureAlgorithmMLDSA44, ClaimID: "claim-malformed",
 		Decision:  protocol.StatusVerified,
-		CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		CreatedAt: time.Now().UTC(),
 	}
 	payload, err := json.Marshal(a)
 	if err != nil {
@@ -174,7 +174,7 @@ func TestPostQuantumAttestationRejectsMalformedSignatureLengthsWithoutStorage(t 
 				SignatureAlgorithm: drpcrypto.SignatureAlgorithmMLDSA44,
 				ClaimID:            "claim-pqc-length",
 				Decision:           protocol.StatusVerified,
-				CreatedAt:          time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+				CreatedAt:          time.Now().UTC(),
 			}
 			payload, err := json.Marshal(a)
 			if err != nil {

@@ -142,6 +142,11 @@ func (s *Server) isKnownPeer(id string) bool {
 }
 
 func sameJSON(a, b protocol.Proof) bool {
+	return sameJSONValue(a, b)
+}
+
+// sameJSONValue compares two protocol objects by their JSON encoding.
+func sameJSONValue[T any](a, b T) bool {
 	aa, errA := json.Marshal(a)
 	bb, errB := json.Marshal(b)
 	return errA == nil && errB == nil && bytes.Equal(aa, bb)

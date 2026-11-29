@@ -3,6 +3,7 @@ package network
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -18,26 +19,55 @@ import (
 const maxBodyBytes = 1 << 20
 
 type Server struct {
-	Store     *store.Store
+	Store     store.VerificationStore
 	Engine    verification.Engine
 	Registry  *Registry
 	Peers     *PeerBook
 	Signer    drpcrypto.ProofSigner
 	Consensus *ConsensusAPI
+	// AttestationMaxAge bounds how old a submitted attestation may be before
+	// it is rejected and excluded from evaluation. Zero disables the window.
+	AttestationMaxAge time.Duration
+	// MaxFutureSkew bounds how far in the future an attestation timestamp may
+	// be, rejecting obviously forged timestamps.
+	MaxFutureSkew time.Duration
 }
+
+// Default attestation replay-protection windows.
+const (
+	DefaultAttestationMaxAge = 7 * 24 * time.Hour
+	DefaultMaxFutureSkew     = 5 * time.Minute
+)
 
 // New retains the legacy Ed25519 default for compatibility. The default key is
 // ephemeral and is suitable only for local development; production should use
 // NewWithProofSigner with a provisioned persistent key.
-func New(s *store.Store) *Server {
+func New(s store.VerificationStore) *Server {
 	signer, _ := drpcrypto.NewSigner()
 	return NewWithProofSigner(s, signer)
 }
 
-func NewWithProofSigner(s *store.Store, signer drpcrypto.ProofSigner) *Server {
-	srv := &Server{Store: s, Registry: NewRegistry(), Peers: NewPeerBook(), Signer: signer}
+func NewWithProofSigner(s store.VerificationStore, signer drpcrypto.ProofSigner) *Server {
+	srv := &Server{
+		Store: s, Registry: NewRegistry(), Peers: NewPeerBook(), Signer: signer,
+		AttestationMaxAge: DefaultAttestationMaxAge, MaxFutureSkew: DefaultMaxFutureSkew,
+	}
 	srv.Engine.VerifyAttestation = srv.attestationVerifier()
 	return srv
+}
+
+// checkAttestationFreshness enforces the replay-protection timestamp window.
+func (s *Server) checkAttestationFreshness(a protocol.Attestation, now time.Time) error {
+	if a.CreatedAt.IsZero() {
+		return errors.New("attestation requires createdAt")
+	}
+	if s.MaxFutureSkew > 0 && a.CreatedAt.After(now.Add(s.MaxFutureSkew)) {
+		return errors.New("attestation createdAt is too far in the future")
+	}
+	if s.AttestationMaxAge > 0 && now.Sub(a.CreatedAt) > s.AttestationMaxAge {
+		return errors.New("attestation is older than the acceptance window and may be a replay")
+	}
+	return nil
 }
 
 // attestationVerifier builds the pipeline hook that cryptographically verifies
@@ -55,6 +85,9 @@ func (s *Server) attestationVerifier() verification.AttestationVerifier {
 		}
 		if !found || !verifier.Active || verifier.PublicKey == "" {
 			return errors.New("verifier is not registered, active, or missing public key")
+		}
+		if err := s.checkAttestationFreshness(a, time.Now().UTC()); err != nil {
+			return err
 		}
 		algorithm := a.SignatureAlgorithm
 		if algorithm == "" {
@@ -122,9 +155,33 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, map[string]string{"error": err.Error()})
 		return
 	}
+	// Replay protection: a request ID is immutable. Identical resubmissions are
+	// answered idempotently; conflicting content is rejected.
+	if existing, ok := s.Store.GetRequest(req.ID); ok {
+		if !sameJSONValue(existing, req) {
+			writeJSON(w, 409, map[string]string{"error": "request id already exists with different content"})
+			return
+		}
+		if proof, ok := s.Store.GetProof(req.ID + ":proof"); ok {
+			attestations := s.Store.GetAttestations(req.Claim.ID)
+			writeJSON(w, 200, map[string]any{"result": s.Engine.EvaluateAt(req, attestations), "proof": proof, "replayed": true})
+			return
+		}
+	}
 	s.Store.PutRequest(req)
 	attestations := s.Store.GetAttestations(req.Claim.ID)
 	result := s.Engine.EvaluateAt(req, attestations)
+	proof, err := s.buildSignedProof(req, result)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	s.Store.PutProof(proof)
+	writeJSON(w, 202, map[string]any{"result": result, "proof": proof, "network": "DRP Verification Network"})
+}
+
+// buildSignedProof assembles and signs a proof for a verification result.
+func (s *Server) buildSignedProof(req protocol.VerificationRequest, result protocol.VerificationResult) (protocol.Proof, error) {
 	digest, _ := protocol.CanonicalDigest(req.Claim)
 	policyDigest, _ := protocol.CanonicalDigest(req.Policy)
 	evidenceDigests := make([]string, 0, len(req.Evidence))
@@ -139,16 +196,13 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, err := protocol.ProofSigningBytes(proof)
 	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": "could not serialize proof"})
-		return
+		return protocol.Proof{}, errors.New("could not serialize proof")
 	}
 	proof.Signature, err = s.Signer.SignProof(payload)
 	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": "could not sign proof"})
-		return
+		return protocol.Proof{}, errors.New("could not sign proof")
 	}
-	s.Store.PutProof(proof)
-	writeJSON(w, 202, map[string]any{"result": result, "proof": proof, "network": "DRP Verification Network"})
+	return proof, nil
 }
 
 func (s *Server) attestations(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +248,19 @@ func (s *Server) attestations(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "invalid attestation signature"})
 		return
 	}
+	if err := s.checkAttestationFreshness(a, time.Now().UTC()); err != nil {
+		writeJSON(w, 422, map[string]string{"error": err.Error()})
+		return
+	}
+	// Replay protection: an attestation ID is immutable.
+	if existing, ok := s.Store.GetAttestation(a.ID); ok {
+		if sameJSONValue(existing, a) {
+			writeJSON(w, 200, map[string]any{"status": "already_present", "id": a.ID})
+			return
+		}
+		writeJSON(w, 409, map[string]string{"error": "attestation id already exists with different content"})
+		return
+	}
 	s.Store.PutAttestation(a)
 	writeJSON(w, 201, a)
 }
@@ -209,11 +276,19 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) proof(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/drp/v1/proofs/")
+	if renewOnly := strings.HasSuffix(id, "/renew"); renewOnly {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+			return
+		}
+		s.renewProof(w, r, strings.TrimSuffix(id, "/renew"))
+		return
+	}
 	if r.Method != "GET" {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	id := strings.TrimPrefix(r.URL.Path, "/drp/v1/proofs/")
 	verifyOnly := strings.HasSuffix(id, "/verify")
 	if verifyOnly {
 		id = strings.TrimSuffix(id, "/verify")
@@ -246,6 +321,91 @@ func (s *Server) proof(w http.ResponseWriter, r *http.Request) {
 	}
 	status, reason := s.effectiveStatus(p, asOf)
 	writeJSON(w, 200, map[string]any{"proofId": p.ID, "valid": valid, "trustedSigner": trustedSigner, "signerId": p.SignerID, "signerKeyId": p.SignerKeyID, "signatureAlgorithm": p.SignatureAlgorithm, "effectiveStatus": status, "statusReason": reason, "asOf": asOf.Format(time.RFC3339)})
+}
+
+// renewProof issues a renewed proof only after successful re-verification.
+// Revoked proofs are never renewable; expired proofs renew only if the stored
+// request still evaluates to VERIFIED with the attestations now on record.
+func (s *Server) renewProof(w http.ResponseWriter, r *http.Request, proofID string) {
+	if proofID == "" || strings.Contains(proofID, "/") {
+		writeJSON(w, 404, map[string]string{"error": "proof not found"})
+		return
+	}
+	p, ok := s.Store.GetProof(proofID)
+	if !ok {
+		writeJSON(w, 404, map[string]string{"error": "proof not found"})
+		return
+	}
+	now := time.Now().UTC()
+	status, statusReason := s.effectiveStatus(p, now)
+	if status == protocol.StatusRevoked {
+		writeJSON(w, 409, map[string]any{"error": "revoked proofs cannot be renewed", "statusReason": statusReason})
+		return
+	}
+	reqID := strings.TrimSuffix(proofID, ":proof")
+	req, found := s.Store.GetRequest(reqID)
+	if !found {
+		writeJSON(w, 409, map[string]string{"error": "original verification request not found; renewal requires re-verification"})
+		return
+	}
+	fresh := s.Engine.EvaluateAt(req, s.Store.GetAttestations(req.Claim.ID))
+	if fresh.Status != protocol.StatusVerified {
+		writeJSON(w, 409, map[string]any{"error": "renewal requires successful re-verification", "status": fresh.Status, "reasons": fresh.Reasons})
+		return
+	}
+	expiresAt, err := s.renewalExpiry(p, r, now)
+	if err != nil {
+		writeJSON(w, 422, map[string]string{"error": err.Error()})
+		return
+	}
+	renewed, err := s.buildSignedProof(req, fresh)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	renewed.ID = fmt.Sprintf("%s:renewed-%d", p.ID, now.UnixNano())
+	renewed.RenewedFrom = p.ID
+	renewed.ExpiresAt = expiresAt
+	// Re-sign: RenewedFrom and ExpiresAt are part of the signed payload.
+	payload, err := protocol.ProofSigningBytes(renewed)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "could not serialize renewed proof"})
+		return
+	}
+	renewed.Signature, err = s.Signer.SignProof(payload)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "could not sign renewed proof"})
+		return
+	}
+	s.Store.PutProof(renewed)
+	writeJSON(w, 201, map[string]any{"proof": renewed, "renewedFrom": p.ID, "reverified": true, "priorStatus": status})
+}
+
+// renewalExpiry resolves the renewed proof's expiration: an explicit body
+// value wins, otherwise the original validity duration is preserved.
+func (s *Server) renewalExpiry(p protocol.Proof, r *http.Request, now time.Time) (*time.Time, error) {
+	var body struct {
+		ExpiresAt string `json:"expiresAt"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes)).Decode(&body)
+	}
+	if body.ExpiresAt != "" {
+		parsed, err := time.Parse(time.RFC3339, body.ExpiresAt)
+		if err != nil {
+			return nil, errors.New("expiresAt must be an RFC3339 timestamp")
+		}
+		if !parsed.After(now) {
+			return nil, errors.New("expiresAt must be in the future")
+		}
+		return &parsed, nil
+	}
+	if p.ExpiresAt == nil {
+		return nil, errors.New("expiresAt is required to renew a proof without an expiration")
+	}
+	validity := p.ExpiresAt.Sub(p.CreatedAt)
+	renewed := now.Add(validity)
+	return &renewed, nil
 }
 
 // effectiveStatus resolves a proof's operational status at a point in time,

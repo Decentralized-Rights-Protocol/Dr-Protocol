@@ -71,6 +71,29 @@ func TestVerificationLifecycle(t *testing.T) {
 		t.Fatal("expected explainable reasons on the result")
 	}
 
+	// 2b. Replay protection: identical resubmission is idempotent; conflicting
+	// content with the same request ID is rejected.
+	code, body = doJSON(t, server, http.MethodPost, "/drp/v1/verify", request)
+	if code != http.StatusOK {
+		t.Fatalf("idempotent replay returned %d: %s", code, body)
+	}
+	var replayResponse struct {
+		Replayed bool           `json:"replayed"`
+		Proof    protocol.Proof `json:"proof"`
+	}
+	if err := json.Unmarshal([]byte(body), &replayResponse); err != nil {
+		t.Fatalf("decode replay response: %v", err)
+	}
+	if !replayResponse.Replayed || replayResponse.Proof.ID != requestID+":proof" {
+		t.Fatalf("expected replayed original proof, got %+v", replayResponse)
+	}
+	conflicting := deepCopyMap(request)
+	conflicting["claim"].(map[string]any)["statement"] = "tampered statement"
+	code, _ = doJSON(t, server, http.MethodPost, "/drp/v1/verify", conflicting)
+	if code != http.StatusConflict {
+		t.Fatalf("conflicting request must be rejected with 409, got %d", code)
+	}
+
 	// 3. Submit a signed attestation from the registered verifier.
 	attestation := protocol.Attestation{
 		Version: protocol.Version, ID: "att-1", VerifierID: "elder-1", ClaimID: "claim-1",
@@ -86,7 +109,25 @@ func TestVerificationLifecycle(t *testing.T) {
 		t.Fatalf("attestation returned %d: %s", code, body)
 	}
 
-	// 4. Re-verify: quorum now met with an explainable reason and a signed proof.
+	// 3b. Attestation replay protection: identical resubmission is idempotent,
+	// same ID with different content is rejected.
+	code, _ = doJSON(t, server, http.MethodPost, "/drp/v1/attestations", attestation)
+	if code != http.StatusOK {
+		t.Fatalf("identical attestation resubmission must be idempotent, got %d", code)
+	}
+	tampered := attestation
+	tampered.Decision = protocol.StatusDisputed
+	tampered.Signature = ""
+	tamperedPayload, _ := json.Marshal(tampered)
+	tampered.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(verifierPriv, tamperedPayload))
+	code, _ = doJSON(t, server, http.MethodPost, "/drp/v1/attestations", tampered)
+	if code != http.StatusConflict {
+		t.Fatalf("attestation ID reuse with different content must be rejected, got %d", code)
+	}
+
+	// 4. Verify again with a fresh request: quorum now met with an explainable
+	// reason and a signed proof.
+	request["id"] = requestID + "-2"
 	code, body = doJSON(t, server, http.MethodPost, "/drp/v1/verify", request)
 	if code != http.StatusAccepted {
 		t.Fatalf("re-verify returned %d: %s", code, body)
@@ -156,6 +197,88 @@ func TestVerificationLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(verifyStatus.StatusReason, "evidence withdrawn by source") {
 		t.Fatalf("revocation reason missing: %q", verifyStatus.StatusReason)
+	}
+}
+
+// deepCopyMap clones a JSON-style map for mutation in tests.
+func deepCopyMap(m map[string]any) map[string]any {
+	raw, _ := json.Marshal(m)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// TestProofRenewal covers the M2 renewal flow: renewal re-verifies the stored
+// request against current attestations, refuses revoked proofs, and preserves
+// signature validity.
+func TestProofRenewal(t *testing.T) {
+	server := New(store.New())
+	verifierPub, verifierPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate verifier key: %v", err)
+	}
+	registerVerifier(t, server, Verifier{ID: "elder-1", Active: true, PublicKey: base64.RawURLEncoding.EncodeToString(verifierPub)})
+
+	request := map[string]any{
+		"version": protocol.Version, "id": "r1",
+		"claim":    map[string]any{"version": protocol.Version, "id": "c1", "subject": "s", "type": "status", "statement": "holds status S"},
+		"evidence": []map[string]any{{"version": protocol.Version, "id": "e1", "sourceId": "src", "type": "attestation", "contentHash": lifecycleHash}},
+		"policy":   map[string]any{"version": protocol.Version, "id": "p1", "minVerifiers": 1, "minEvidence": 1},
+	}
+	code, _ := doJSON(t, server, http.MethodPost, "/drp/v1/verify", request)
+	if code != http.StatusAccepted {
+		t.Fatalf("initial verify returned %d", code)
+	}
+
+	// Renewal before any attestation must require re-verification.
+	code, body := doJSON(t, server, http.MethodPost, "/drp/v1/proofs/r1:proof/renew", map[string]any{"expiresAt": time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)})
+	if code != http.StatusConflict {
+		t.Fatalf("renewal without verification must be rejected, got %d: %s", code, body)
+	}
+
+	// Submit an attestation, then renewal succeeds with re-verification.
+	attestation := protocol.Attestation{
+		Version: protocol.Version, ID: "att-r1", VerifierID: "elder-1", ClaimID: "c1",
+		Decision: protocol.StatusVerified, CreatedAt: time.Now().UTC(),
+	}
+	payload, _ := json.Marshal(attestation)
+	attestation.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(verifierPriv, payload))
+	if code, body := doJSON(t, server, http.MethodPost, "/drp/v1/attestations", attestation); code != http.StatusCreated {
+		t.Fatalf("attestation returned %d: %s", code, body)
+	}
+	code, body = doJSON(t, server, http.MethodPost, "/drp/v1/proofs/r1:proof/renew", map[string]any{"expiresAt": time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)})
+	if code != http.StatusCreated {
+		t.Fatalf("renewal returned %d: %s", code, body)
+	}
+	var renewal struct {
+		Proof protocol.Proof `json:"proof"`
+	}
+	if err := json.Unmarshal([]byte(body), &renewal); err != nil {
+		t.Fatalf("decode renewal: %v", err)
+	}
+	if renewal.Proof.RenewedFrom != "r1:proof" {
+		t.Fatalf("renewedFrom mismatch: %q", renewal.Proof.RenewedFrom)
+	}
+	if renewal.Proof.ExpiresAt == nil || !renewal.Proof.ExpiresAt.After(time.Now()) {
+		t.Fatalf("renewed proof must have a future expiry: %v", renewal.Proof.ExpiresAt)
+	}
+	if !drpcrypto.VerifyProof(renewal.Proof, server.Signer.PublicKeyString()) {
+		t.Fatal("renewed proof signature must verify")
+	}
+
+	// Revoked proofs are never renewable.
+	revocation := protocol.Revocation{
+		Version: protocol.Version, ID: "rev-r1", TargetType: protocol.RevocationTargetProof,
+		TargetID: renewal.Proof.ID, IssuerID: "elder-1", Reason: "compromise", CreatedAt: time.Now().UTC(),
+	}
+	revBody, _ := protocol.RevocationSigningBytes(revocation)
+	revocation.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(verifierPriv, revBody))
+	if code, _ := doJSON(t, server, http.MethodPost, "/drp/v1/revocations", revocation); code != http.StatusCreated {
+		t.Fatalf("revocation returned %d", code)
+	}
+	code, body = doJSON(t, server, http.MethodPost, "/drp/v1/proofs/"+renewal.Proof.ID+"/renew", nil)
+	if code != http.StatusConflict {
+		t.Fatalf("revoked proof renewal must be rejected, got %d: %s", code, body)
 	}
 }
 

@@ -17,6 +17,10 @@
 - Challenge/dispute API
 - Persistent storage
 - Replay protection and request authentication
+- ✅ Replay protection: immutable request/attestation IDs, attestation freshness window, future-skew rejection
+- ✅ Durable verification store (LevelDB) behind a VerificationStore interface
+- ✅ Proof renewal flow with mandatory re-verification; revoked proofs non-renewable
+- ✅ Trust bundle hot-reload watcher and key-rotation procedure (docs/key-rotation.md)
 - ✅ Status lifecycle: proof expiration, renewal links, signed revocations, historical as-of verification
 - ✅ Evidence integrity contract: mandatory SHA-256 content hashes
 - ✅ Explainable, deterministic verification reasons
