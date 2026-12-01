@@ -15,12 +15,12 @@ import (
 )
 
 var (
-	ErrUnknownValidator = errors.New("consensus: unknown validator")
-	ErrInvalidSignature = errors.New("consensus: invalid vote signature")
-	ErrNoProposal       = errors.New("consensus: no pending proposal")
-	ErrConflictingVote  = errors.New("consensus: validator already voted for another block")
-	ErrNoQuorum          = errors.New("consensus: quorum not reached")
-	ErrInvalidHeight     = errors.New("consensus: invalid block height or parent")
+	ErrUnknownValidator   = errors.New("consensus: unknown validator")
+	ErrInvalidSignature   = errors.New("consensus: invalid vote signature")
+	ErrNoProposal         = errors.New("consensus: no pending proposal")
+	ErrConflictingVote    = errors.New("consensus: validator already voted for another block")
+	ErrNoQuorum           = errors.New("consensus: quorum not reached")
+	ErrInvalidHeight      = errors.New("consensus: invalid block height or parent")
 	ErrInvalidCertificate = errors.New("consensus: invalid commit certificate")
 )
 

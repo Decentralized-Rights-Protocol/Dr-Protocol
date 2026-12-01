@@ -9,7 +9,7 @@
 - Local dev node
 - CLI foundation
 
-## v0.2 — Distributed verification
+## v0.2 — Distributed verification (in progress)
 - Signed verifier identities
 - Remote attestation exchange
 - Verifier selection
@@ -17,6 +17,10 @@
 - Challenge/dispute API
 - Persistent storage
 - Replay protection and request authentication
+- ✅ Status lifecycle: proof expiration, renewal links, signed revocations, historical as-of verification
+- ✅ Evidence integrity contract: mandatory SHA-256 content hashes
+- ✅ Explainable, deterministic verification reasons
+- ✅ Dr-Blockchain adapter (read-only) and versioned integration contract (docs/integration-contract.md)
 
 ## v0.3 — Privacy
 - Evidence commitments
