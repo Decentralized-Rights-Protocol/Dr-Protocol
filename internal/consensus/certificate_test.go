@@ -26,8 +26,8 @@ func certificateFixture(t *testing.T, count int) (Block, Certificate, map[string
 	for _, id := range []string{"a", "b", "c"} {
 		cert.Votes = append(cert.Votes, Vote{
 			ValidatorID: id,
-			BlockHash: hash,
-			Signature: ed25519.Sign(privateKeys[id], []byte(hash)),
+			BlockHash:   hash,
+			Signature:   ed25519.Sign(privateKeys[id], []byte(hash)),
 		})
 	}
 	return block, cert, validators
